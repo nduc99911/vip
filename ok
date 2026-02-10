@@ -1,0 +1,596 @@
+// ==UserScript==
+// @name         Veo3 Automation (Excel Support)
+// @namespace    http://tampermonkey.net/
+// @version      2.3
+// @description  Cự động: Auto-Gen từ Excel/Txt + Download Video
+// @author       Antigravity
+// @match        *://labs.google/*
+// @match        *://*.google.com/*
+// @include      *://labs.google/fx/*
+// @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
+// @grant        GM_addStyle
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @run-at       document-start
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    let selectedInput = null;
+    let selectedButton = null;
+    let isRunning = false;
+
+    // --- Selectors ---
+    const AUTO_SELECTORS = {
+        input: [
+            'textarea[placeholder*="Generate a video"]',
+            'textarea[placeholder*="Generate"]',
+            'textarea',
+            'div[contenteditable="true"]'
+        ],
+        button: [
+            'button[aria-label="Generate"]',
+            'button[aria-label="Send"]',
+            'button[aria-label="Create"]',
+            'button:has(svg):not([aria-label="Settings"]):not([aria-label="Close"]):not([aria-label="Expand"])'
+        ]
+    };
+
+    // --- Logger ---
+    function log(msg) {
+        const logDiv = document.getElementById('veo-log');
+        if (logDiv) {
+            logDiv.innerHTML += `<div>[${new Date().toLocaleTimeString()}] ${msg}</div>`;
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+        console.log(`[Veo3] ${msg}`);
+    }
+
+    // --- UI Creation ---
+    function createUI() {
+        if (document.getElementById('veo-auto-container')) return;
+
+        const container = document.createElement('div');
+        container.id = 'veo-auto-container';
+        container.style.cssText = `
+            font-family: 'Segoe UI', Arial, sans-serif !important; position: fixed !important; top: 10px !important; right: 10px !important;
+            width: 340px !important; background: rgba(20,20,20,0.95) !important; color: white !important; padding: 15px !important;
+            border-radius: 8px !important; z-index: 2147483647 !important; box-shadow: 0 4px 20px rgba(0,0,0,0.8) !important;
+            border: 1px solid #555 !important; font-size: 13px !important; backdrop-filter: blur(5px) !important;
+            display: block !important;
+        `;
+
+        container.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 style="margin:0; font-size:16px; color:#4facfe;">Veo3 Auto v2.3 (Lines)</h3>
+                <div>
+                    <button id="btn-help" title="Hướng dẫn" style="background:none; border:none; color:#aaa; cursor:pointer; margin-right:5px; font-weight:bold;">?</button>
+                    <button id="btn-minimize" style="background:none; border:none; color:#aaa; cursor:pointer;">_</button>
+                </div>
+            </div>
+            
+            <div id="veo-body">
+                <div style="background:#2a2a2a; padding:8px; border-radius:4px; margin-bottom:10px;">
+                    <div style="margin-bottom:5px; font-weight:bold; color:#ccc;">1. Cấu hình</div>
+                    <div style="display:flex; gap:5px;">
+                        <button id="btn-pick-input" style="flex:1; padding:5px; cursor:pointer; background:#333; color:white; border:1px solid #555; border-radius:4px;">🎯 Chọn Ô Nhập</button>
+                        <button id="btn-pick-btn" style="flex:1; padding:5px; cursor:pointer; background:#333; color:white; border:1px solid #555; border-radius:4px;">👆 Chọn Nút Tạo</button>
+                    </div>
+                    <div id="status-pick" style="font-size:11px; color:#aaa; margin-top:5px; text-align:center;">Đang tìm...</div>
+                </div>
+
+                <div style="background:#222; padding:8px; border-radius:4px; margin-bottom:10px;">
+                    <div style="margin-bottom:5px; font-weight:bold; color:#ccc;">2. Công cụ Video</div>
+                    <button id="btn-download-all" style="width:100%; padding:8px; cursor:pointer; background:#9C27B0; color:white; border:none; border-radius:4px; font-weight:bold; margin-bottom:5px;">⬇️ TẢI TOÀN BỘ VIDEO</button>
+                    <button id="btn-clear-data" style="width:100%; padding:5px; cursor:pointer; background:#555; color:#ddd; border:1px solid #777; border-radius:4px; font-size:11px;">🧹 Reset Limit (Xóa Cookie)</button>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+                        <label style="font-weight:bold; color:#ccc;">3. Nguồn Prompt:</label>
+                        <label for="veo-file" style="cursor:pointer; background:#2196F3; color:white; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:bold;">📂 Mở Excel / TXT</label>
+                        <input type="file" id="veo-file" accept=".txt,.csv,.xlsx,.xls" style="display:none;">
+                    </div>
+                    <textarea id="veo-prompts" rows="6" placeholder="Mỗi dòng là 1 cảnh (Prompt)..." style="width:100%; background:#111; color:#fff; border:1px solid #444; padding:5px; white-space:pre; box-sizing:border-box;"></textarea>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; margin-bottom:5px; font-weight:bold; color:#ccc;">Thời gian chờ mỗi video (giây):</label>
+                    <input type="number" id="veo-delay" value="60" style="width:100%; background:#111; color:#fff; border:1px solid #444; padding:5px; box-sizing:border-box;">
+                </div>
+
+                <div style="margin-bottom:10px; display:flex; align-items:center;">
+                    <input type="checkbox" id="veo-auto-reset" style="margin-right:5px;">
+                    <label for="veo-auto-reset" style="color:#f55; font-weight:bold; font-size:11px;">Tự động Xóa Data & Reload khi lỗi</label>
+                </div>
+
+                <div style="display:flex; gap:10px;">
+                    <button id="btn-start" style="flex:1; padding:10px; cursor:pointer; background:#28a745; color:white; border:none; border-radius:4px; font-weight:bold;">▶ CHẠY AUTO</button>
+                    <button id="btn-stop" style="flex:1; padding:10px; cursor:pointer; background:#dc3545; color:white; border:none; border-radius:4px; font-weight:bold;">⏹ DỪNG</button>
+                </div>
+                
+                <div id="veo-log" style="margin-top:10px; font-size:10px; color:#888; max-height:80px; overflow-y:auto; border-top:1px solid #333; padding-top:5px;">Sẵn sàng...</div>
+            </div>
+        `;
+
+        (document.body || document.documentElement).appendChild(container);
+
+        // --- Logic Excel & TXT ---
+        document.getElementById('veo-file').onchange = (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            log(`Đang đọc file: ${file.name}...`);
+            const reader = new FileReader();
+
+            // Xử lý file text/csv thường
+            if (file.name.endsWith('.txt') || file.name.endsWith('.csv')) {
+                reader.onload = (ev) => {
+                    const lines = ev.target.result.split('\n').map(l => {
+                        return l.trim().replace(/^(Scene|Cảnh)\s*\d+\s*[:.-]\s*/i, '');
+                    }).filter(l => l);
+                    alert(`Đã tải ${lines.length} dòng prompt!`);
+                    document.getElementById('veo-prompts').value = lines.join('\n');
+                };
+                reader.readAsText(file);
+            }
+            // Xử lý file Excel (.xlsx, .xls)
+            else if (file.name.endsWith('.xlsx') || file.name.endsWith('.xls')) {
+                reader.onload = (ev) => {
+                    try {
+                        const data = new Uint8Array(ev.target.result);
+                        const workbook = XLSX.read(data, { type: 'array' });
+
+                        // Lấy sheet đầu tiên
+                        const firstSheetName = workbook.SheetNames[0];
+                        const worksheet = workbook.Sheets[firstSheetName];
+
+                        // Chuyển thành dạng mảng JSON (lấy cột A - cột đầu tiên)
+                        const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+
+                        // Lọc lấy cột đầu tiên, bỏ các dòng trống
+                        const prompts = jsonData.map(row => {
+                            if (!row || !row[0]) return null;
+                            const cell = row[0].toString();
+                            return cell.trim().replace(/^(Scene|Cảnh)\s*\d+\s*[:.-]\s*/i, '');
+                        }).filter(cell => cell);
+
+                        alert(`Thành công! Đã lấy ${prompts.length} dòng từ Cột A của Excel.`);
+                        document.getElementById('veo-prompts').value = prompts.join('\n');
+                        log(`Đã nạp ${prompts.length} prompt Excel.`);
+
+                    } catch (err) {
+                        alert('Lỗi đọc file Excel: ' + err.message);
+                        log('Lỗi Excel: ' + err.message);
+                    }
+                };
+                reader.readAsArrayBuffer(file);
+            } else {
+                alert('Định dạng file không hỗ trợ! Hãy dùng .txt, .csv hoặc .xlsx');
+            }
+            e.target.value = ''; // Reset input
+        };
+
+        // --- Event Listeners (UI) ---
+        document.getElementById('btn-minimize').onclick = () => {
+            const body = document.getElementById('veo-body');
+            const btn = document.getElementById('btn-minimize');
+            if (body.style.display === 'none') {
+                body.style.display = 'block';
+                btn.innerText = '_';
+            } else {
+                body.style.display = 'none';
+                btn.innerText = '□';
+            }
+        };
+
+        document.getElementById('btn-pick-input').onclick = () => enablePicker('input');
+        document.getElementById('btn-pick-btn').onclick = () => enablePicker('button');
+        document.getElementById('btn-start').onclick = () => startAutomation(0);
+        document.getElementById('btn-stop').onclick = () => { isRunning = false; log('Đã dừng.'); clearSession(); };
+        document.getElementById('btn-download-all').onclick = downloadAll;
+        document.getElementById('btn-clear-data').onclick = () => clearData(true);
+
+        // Help Modal
+        const helpModal = document.createElement('div');
+        helpModal.style.cssText = 'display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:2147483648; justify-content:center; align-items:center; backdrop-filter:blur(2px);';
+        helpModal.innerHTML = `
+            <div style="background:#222; width:500px; padding:25px; border-radius:8px; border:1px solid #444; color:#fff; max-height:80vh; overflow-y:auto;">
+                <h2 style="color:#4facfe; margin-top:0;">Veo3 Auto v2.4</h2>
+                <p><strong>1. Nhập Kịch Bản:</strong></p>
+                <ul>
+                    <li>Excel (.xlsx): Tool lấy <strong>Cột A (Sheet 1)</strong>.</li>
+                    <li>Text (.txt): Dùng Notepad, mỗi dòng 1 prompt.</li>
+                    <li><strong>Smart Clean:</strong> Tự xóa "Scene 1:", "Cảnh 2:" thừa.</li>
+                </ul>
+                <p><strong>2. Treo Máy (Auto-Pilot):</strong></p>
+                <ul>
+                    <li>Tích vào <strong>"Tự động Xóa Data & Reload khi lỗi"</strong>.</li>
+                    <li>Nếu Google báo đỏ "Error/Limit" -> Tool tự xóa data -> Tải lại trang -> Hỏi bạn chạy tiếp không.</li>
+                </ul>
+                <p><strong>3. Tải Video:</strong></p>
+                <ul>
+                    <li>Di chuột vào video để thấy nút <strong style="color:#0f0">⬇️ DL</strong>.</li>
+                    <li>Nút tím <strong>TẢI TOÀN BỘ</strong> sẽ cuộn và tải hết video trên trang.</li>
+                </ul>
+                <p><strong>4. Lưu Ý:</strong></p>
+                <ul>
+                    <li>Tool không tự đăng nhập. Nếu bị logout, hãy đăng nhập lại.</li>
+                </ul>
+                <div style="text-align:right; margin-top:20px;">
+                    <button id="close-help-btn" style="padding:8px 20px; background:#444; color:white; border:none; border-radius:4px; cursor:pointer;">Đóng</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(helpModal);
+        document.getElementById('btn-help').onclick = () => helpModal.style.display = 'flex';
+        document.getElementById('close-help-btn').onclick = () => helpModal.style.display = 'none';
+        helpModal.onclick = (e) => { if (e.target === helpModal) helpModal.style.display = 'none'; };
+
+        setTimeout(autoDetect, 1000);
+        loadConfig();
+
+        // Auto-Restore Session
+        restoreSession();
+    }
+
+    // --- Core Automation Logic (Giữ nguyên từ bản v2.1 ổn định) ---
+
+    function autoDetect() {
+        for (let sel of AUTO_SELECTORS.input) {
+            const el = document.querySelector(sel);
+            if (el) { selectedInput = el; break; }
+        }
+        for (let sel of AUTO_SELECTORS.button) {
+            if (sel.includes(':has')) {
+                try {
+                    const btns = Array.from(document.querySelectorAll('button'));
+                    selectedButton = btns.find(b => b.querySelector('svg') && !b.getAttribute('aria-label')?.includes('Set'));
+                } catch (e) { }
+            } else {
+                const el = document.querySelector(sel);
+                if (el) selectedButton = el;
+            }
+            if (selectedButton) break;
+        }
+        updateStatus();
+    }
+
+    function updateStatus() {
+        const d = document.getElementById('status-pick');
+        if (!d) return;
+        const i = selectedInput ? '<span style="color:#0f0">Input: OK</span>' : '<span style="color:#f55">Input: Chưa thấy</span>';
+        const b = selectedButton ? '<span style="color:#0f0">Button: OK</span>' : '<span style="color:#f55">Button: Chưa thấy</span>';
+        d.innerHTML = `${i} | ${b}`;
+    }
+
+    function enablePicker(type) {
+        const btn = document.getElementById(type === 'input' ? 'btn-pick-input' : 'btn-pick-btn');
+        const oldText = btn.innerText;
+        btn.innerText = 'Click vào web...';
+        btn.style.background = '#e67e22';
+
+        const handler = (e) => {
+            e.preventDefault(); e.stopPropagation();
+            if (e.target.closest('#veo-auto-container')) return;
+            let target = e.target;
+            if (type === 'button') target = target.closest('button') || target;
+
+            target.style.outline = '3px solid #0f0';
+            setTimeout(() => target.style.outline = '', 1000);
+
+            if (type === 'input') selectedInput = target;
+            else selectedButton = target;
+
+            updateStatus();
+            saveConfig();
+            btn.innerText = oldText;
+            btn.style.background = '#333';
+            document.removeEventListener('click', handler, true);
+        };
+        document.addEventListener('click', handler, true);
+    }
+
+    // --- Session Persistence (GM) ---
+    function saveSession(index) {
+        // Check if GM_setValue is available (Tampermonkey/Greasemonkey)
+        if (typeof GM_setValue === 'function') {
+            const data = {
+                prompts: document.getElementById('veo-prompts').value,
+                delay: document.getElementById('veo-delay').value,
+                currentIndex: index,
+                isRunning: isRunning,
+                autoResume: true
+            };
+            GM_setValue('veo_session', JSON.stringify(data));
+        } else {
+            // Fallback for non-GM environments, e.g., localStorage
+            // Note: localStorage is less robust for cross-page persistence than GM_setValue
+            const data = {
+                prompts: document.getElementById('veo-prompts').value,
+                delay: document.getElementById('veo-delay').value,
+                currentIndex: index,
+                isRunning: isRunning,
+                autoResume: true
+            };
+            localStorage.setItem('veo_session', JSON.stringify(data));
+        }
+    }
+
+    function clearSession() {
+        if (typeof GM_setValue === 'function') {
+            GM_setValue('veo_session', null);
+        } else {
+            localStorage.removeItem('veo_session');
+        }
+    }
+
+    function restoreSession() {
+        let sessionData = null;
+        if (typeof GM_getValue === 'function') {
+            sessionData = GM_getValue('veo_session', 'null');
+        } else {
+            sessionData = localStorage.getItem('veo_session');
+        }
+
+        const data = JSON.parse(sessionData);
+        if (data && data.autoResume && data.currentIndex < data.prompts.split('\n').filter(l => l.trim()).length) {
+            log('♻️ Phát hiện phiên cũ chưa xong. Đang khôi phục...');
+            document.getElementById('veo-prompts').value = data.prompts;
+            document.getElementById('veo-delay').value = data.delay;
+
+            // Auto-start after small delay
+            setTimeout(() => {
+                if (confirm(`Phát hiện tiến trình đang chạy dở (Dòng ${data.currentIndex + 1}).\nTiếp tục không?`)) {
+                    startAutomation(data.currentIndex);
+                } else {
+                    clearSession();
+                }
+            }, 1000);
+        }
+    }
+
+    // --- Error Handling ---
+    function checkError() {
+        // Common Google Error Classes/Selectors
+        const errorSelectors = [
+            'div[role="alert"]',
+            '.Toast',
+            'div:contains("Error")',
+            'div:contains("Limit")',
+            'span:contains("quota")',
+            'div[aria-live="assertive"]'
+        ];
+
+        for (let sel of errorSelectors) {
+            try {
+                // jQuery-like :contains support if needed, or just standard check
+                let els = [];
+                if (sel.includes(':contains')) {
+                    // Manual text check
+                    const text = sel.match(/:contains\("(.*)"\)/)[1];
+                    els = Array.from(document.querySelectorAll('div, span')).filter(e => e.innerText.includes(text));
+                } else {
+                    els = document.querySelectorAll(sel);
+                }
+
+                for (let el of els) {
+                    if (el.offsetHeight > 0 && (el.innerText.includes('Error') || el.innerText.includes('Lỗi') || el.innerText.includes('Limit') || el.innerText.includes('hết'))) {
+                        return true;
+                    }
+                }
+            } catch (e) { }
+        }
+        return false;
+    }
+
+    async function handleError() {
+        if (!document.getElementById('veo-auto-reset').checked) return false;
+
+        log('⚠️ PHÁT HIỆN LỖI! Đang xử lý reset...');
+        isRunning = false; // Stop current loop
+
+        // Clear Data
+        clearData(false); // False = no reload yet
+
+        log('Đã xóa data. Đang tải lại sau 5s...');
+        await sleep(5000);
+        window.location.reload();
+        return true;
+    }
+
+    // --- Updated Start Automation ---
+    async function startAutomation(startIndex = 0) {
+        if (!selectedInput || !selectedButton) return alert('Chưa chọn Input/Button! Hãy dùng nút "Chọn" màu xám.');
+
+        const prompts = document.getElementById('veo-prompts').value.split('\n').filter(l => l.trim());
+        const delay = parseInt(document.getElementById('veo-delay').value) * 1000;
+
+        if (!prompts.length) return alert('Danh sách prompt trống!');
+
+        isRunning = true;
+
+        // Save Config
+        saveConfig();
+
+        log(`Bắt đầu từ dòng ${startIndex + 1}/${prompts.length}...`);
+
+        for (let i = startIndex; i < prompts.length; i++) {
+            if (!isRunning) break;
+
+            // Save state *before* doing anything, so if we crash/reload we know where we were
+            saveSession(i);
+
+            log(`Prompt ${i + 1}: ${prompts[i].substring(0, 25)}...`);
+
+            try {
+                // 1. Input
+                selectedInput.focus(); selectedInput.click();
+                setNativeValue(selectedInput, '');
+                await sleep(300);
+                setNativeValue(selectedInput, prompts[i]);
+                await sleep(500);
+
+                // 2. Click
+                selectedButton.click();
+
+                // 3. Wait & Watch for Errors
+                const waitSteps = delay / 1000;
+                for (let t = 0; t < waitSteps; t++) {
+                    if (!isRunning) break;
+
+                    // Error Check
+                    if (checkError()) {
+                        log('🛑 LỖI TIMEOUT/LIMIT! Kích hoạt Auto-Reset...');
+                        await handleError();
+                        return; // Stop this instance, reload will happen
+                    }
+
+                    if (t % 5 === 0 && t > 0) log(`Chờ ${waitSteps - t}s...`);
+                    await sleep(1000);
+                }
+
+            } catch (e) { log('Lỗi: ' + e.message); }
+        }
+
+        isRunning = false;
+        clearSession(); // Done
+        alert('Đã hoàn thành danh sách!');
+        playSound();
+    }
+
+    function setNativeValue(element, value) {
+        const valueSetter = Object.getOwnPropertyDescriptor(element, 'value').set;
+        const prototype = Object.getPrototypeOf(element);
+        const prototypeValueSetter = Object.getOwnPropertyDescriptor(prototype, 'value').set;
+        if (prototypeValueSetter && valueSetter !== prototypeValueSetter) prototypeValueSetter.call(element, value);
+        else if (valueSetter) valueSetter.call(element, value);
+        else element.value = value;
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    async function downloadAll() {
+        if (!confirm('Tải tất cả video (sẽ cuộn trang)?')) return;
+        log('Bắt đầu tải...');
+        let count = 0;
+        let visited = new Set();
+        let retries = 0;
+
+        while (true) {
+            const vids = Array.from(document.querySelectorAll('video'));
+            let found = false;
+            for (const v of vids) {
+                if (v.src && !visited.has(v.src)) {
+                    v.scrollIntoView({ block: 'center' });
+                    await sleep(500);
+                    const name = `VeoGen_${++count}.mp4`;
+                    log(`Đang tải: ${name}`);
+                    await forceDownload(v.src, name);
+                    v.style.border = '3px solid #0f0';
+                    visited.add(v.src);
+                    found = true;
+                    await sleep(1000);
+                }
+            }
+            window.scrollBy(0, 600);
+            await sleep(2000);
+            if ((window.innerHeight + window.scrollY) >= document.body.offsetHeight - 100 && !found) {
+                if (++retries > 3) break;
+            } else { retries = 0; }
+        }
+        alert(`Đã tải xong ${count} video.`);
+    }
+
+    async function forceDownload(url, name) {
+        try {
+            const res = await fetch(url);
+            const blob = await res.blob();
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = name;
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        } catch (e) {
+            const a = document.createElement('a');
+            a.href = url; a.download = name; a.target = '_blank';
+            a.click();
+        }
+    }
+
+    function clearData(reload = true) {
+        if (reload && !confirm('Xóa sạch Cookie & Data? (Sẽ logout)')) return;
+        const cookies = document.cookie.split(";");
+        for (let c of cookies) {
+            const eq = c.indexOf("=");
+            const n = eq > -1 ? c.substr(0, eq) : c;
+            document.cookie = n + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";
+            document.cookie = n + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;domain=.labs.google";
+        }
+        try { localStorage.clear(); sessionStorage.clear(); } catch (e) { }
+
+        if (reload) {
+            alert('Đã xóa dữ liệu! Trang sẽ tải lại ngay bây giờ.');
+            window.location.reload();
+        }
+    }
+
+    function playSound() {
+        try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const o = ctx.createOscillator();
+            const g = ctx.createGain();
+            o.connect(g); g.connect(ctx.destination);
+            o.frequency.value = 880; g.gain.value = 0.1;
+            o.start(); setTimeout(() => o.stop(), 300);
+        } catch (e) { }
+    }
+
+    function saveConfig() {
+        const cfg = {
+            delay: document.getElementById('veo-delay').value,
+            prompts: document.getElementById('veo-prompts').value
+        };
+        localStorage.setItem('veo_config_v2.3', JSON.stringify(cfg));
+    }
+
+    function loadConfig() {
+        const data = localStorage.getItem('veo_config_v2.3');
+        if (data) {
+            const cfg = JSON.parse(data);
+            if (cfg.delay) document.getElementById('veo-delay').value = cfg.delay;
+            if (cfg.prompts) document.getElementById('veo-prompts').value = cfg.prompts;
+        }
+    }
+
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    // --- Bootstrapper (Polling for SPA) ---
+    setInterval(() => {
+        if (!document.getElementById('veo-auto-container')) {
+            createUI();
+        }
+        // Auto-Download Button Injector
+        document.querySelectorAll('video').forEach(v => {
+            if (v.parentElement && !v.parentElement.querySelector('.veo-dl-btn')) {
+                const b = document.createElement('button');
+                b.className = 'veo-dl-btn';
+                b.innerHTML = '⬇️ DL';
+                b.style.cssText = 'position:absolute; top:5px; right:5px; z-index:999; background:#2196F3; color:fff; border:none; padding:2px 6px; cursor:pointer; font-size:10px; opacity:0; transition:opacity 0.2s;';
+                v.parentElement.style.position = 'relative';
+                v.parentElement.onmouseenter = () => b.style.opacity = 1;
+                v.parentElement.onmouseleave = () => b.style.opacity = 0;
+                b.onclick = async (e) => {
+                    e.stopPropagation(); e.preventDefault();
+                    b.innerText = '...';
+                    await forceDownload(v.src, `veo_${Date.now()}.mp4`);
+                    b.innerText = 'OK'; setTimeout(() => b.innerText = '⬇️ DL', 1000);
+                };
+                v.parentElement.appendChild(b);
+            }
+        });
+    }, 2000);
+
+})();
