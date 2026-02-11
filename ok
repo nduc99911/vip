@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Veo3 Automation (Excel Support)
+// @name         Veo3 Automation (Native File Link)
 // @namespace    http://tampermonkey.net/
-// @version      2.3
-// @description  Cự động: Auto-Gen từ Excel/Txt + Download Video
+// @version      2.6
+// @description  Cự động: Auto-Gen từ Link File Gốc (No Server) + Download Video
 // @author       Antigravity
 // @match        *://labs.google/*
 // @match        *://*.google.com/*
@@ -63,13 +63,13 @@
 
         container.innerHTML = `
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <h3 style="margin:0; font-size:16px; color:#4facfe;">Veo3 Auto v2.3 (Lines)</h3>
+                <h3 style="margin:0; font-size:16px; color:#4facfe;">Veo3 Auto v2.6 (Native Link)</h3>
                 <div>
                     <button id="btn-help" title="Hướng dẫn" style="background:none; border:none; color:#aaa; cursor:pointer; margin-right:5px; font-weight:bold;">?</button>
                     <button id="btn-minimize" style="background:none; border:none; color:#aaa; cursor:pointer;">_</button>
                 </div>
             </div>
-            
+
             <div id="veo-body">
                 <div style="background:#2a2a2a; padding:8px; border-radius:4px; margin-bottom:10px;">
                     <div style="margin-bottom:5px; font-weight:bold; color:#ccc;">1. Cấu hình</div>
@@ -89,7 +89,10 @@
                 <div style="margin-bottom:10px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
                         <label style="font-weight:bold; color:#ccc;">3. Nguồn Prompt:</label>
-                        <label for="veo-file" style="cursor:pointer; background:#2196F3; color:white; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:bold;">📂 Mở Excel / TXT</label>
+                        <div style="display:flex; gap:5px;">
+                            <button id="btn-load-local" style="cursor:pointer; background:#E91E63; color:white; padding:4px 8px; border:none; border-radius:4px; font-size:10px; font-weight:bold;">🔗 LIÊN KẾT FILE</button>
+                            <label for="veo-file" style="cursor:pointer; background:#2196F3; color:white; padding:4px 8px; border-radius:4px; font-size:10px; font-weight:bold;">📂 Mở 1 lần</label>
+                        </div>
                         <input type="file" id="veo-file" accept=".txt,.csv,.xlsx,.xls" style="display:none;">
                     </div>
                     <textarea id="veo-prompts" rows="6" placeholder="Mỗi dòng là 1 cảnh (Prompt)..." style="width:100%; background:#111; color:#fff; border:1px solid #444; padding:5px; white-space:pre; box-sizing:border-box;"></textarea>
@@ -105,18 +108,25 @@
                     <label for="veo-auto-reset" style="color:#f55; font-weight:bold; font-size:11px;">Tự động Xóa Data & Reload khi lỗi</label>
                 </div>
 
+                <div style="margin-bottom:10px; display:flex; align-items:center; justify-content:space-between;">
+                    <div style="display:flex; align-items:center;">
+                        <input type="checkbox" id="veo-auto-local" style="margin-right:5px;">
+                        <label for="veo-auto-local" style="font-size:10px; color:#E91E63; font-weight:bold;">Tự nạp File đã Link khi bấm chạy</label>
+                    </div>
+                </div>
+
                 <div style="display:flex; gap:10px;">
                     <button id="btn-start" style="flex:1; padding:10px; cursor:pointer; background:#28a745; color:white; border:none; border-radius:4px; font-weight:bold;">▶ CHẠY AUTO</button>
                     <button id="btn-stop" style="flex:1; padding:10px; cursor:pointer; background:#dc3545; color:white; border:none; border-radius:4px; font-weight:bold;">⏹ DỪNG</button>
                 </div>
-                
+
                 <div id="veo-log" style="margin-top:10px; font-size:10px; color:#888; max-height:80px; overflow-y:auto; border-top:1px solid #333; padding-top:5px;">Sẵn sàng...</div>
             </div>
         `;
 
         (document.body || document.documentElement).appendChild(container);
 
-        // --- Logic Excel & TXT ---
+        // --- Logic Excel & TXT (One Time) ---
         document.getElementById('veo-file').onchange = (e) => {
             const file = e.target.files[0];
             if (!file) return;
@@ -141,25 +151,17 @@
                     try {
                         const data = new Uint8Array(ev.target.result);
                         const workbook = XLSX.read(data, { type: 'array' });
-
-                        // Lấy sheet đầu tiên
                         const firstSheetName = workbook.SheetNames[0];
                         const worksheet = workbook.Sheets[firstSheetName];
-
-                        // Chuyển thành dạng mảng JSON (lấy cột A - cột đầu tiên)
                         const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
-
-                        // Lọc lấy cột đầu tiên, bỏ các dòng trống
                         const prompts = jsonData.map(row => {
                             if (!row || !row[0]) return null;
                             const cell = row[0].toString();
                             return cell.trim().replace(/^(Scene|Cảnh)\s*\d+\s*[:.-]\s*/i, '');
                         }).filter(cell => cell);
-
                         alert(`Thành công! Đã lấy ${prompts.length} dòng từ Cột A của Excel.`);
                         document.getElementById('veo-prompts').value = prompts.join('\n');
                         log(`Đã nạp ${prompts.length} prompt Excel.`);
-
                     } catch (err) {
                         alert('Lỗi đọc file Excel: ' + err.message);
                         log('Lỗi Excel: ' + err.message);
@@ -170,6 +172,91 @@
                 alert('Định dạng file không hỗ trợ! Hãy dùng .txt, .csv hoặc .xlsx');
             }
             e.target.value = ''; // Reset input
+        };
+
+        // --- Logic: LINK & SYNC FILE (No Server) ---
+        const btnLocal = document.getElementById('btn-load-local');
+
+        // 1. Check for existing handle on load
+        (async () => {
+            try {
+                const handle = await getFileHandle();
+                if (handle) {
+                    btnLocal.innerText = `📂 ${handle.name} (Syn)`;
+                    btnLocal.title = "Click để cập nhật từ file đã liên kết";
+                    btnLocal.style.background = '#673AB7'; // Deep Purple
+                } else {
+                    btnLocal.innerText = '🔗 LINK FILE';
+                    btnLocal.title = "Bấm để chọn file gốc (Chỉ cần 1 lần)";
+                }
+            } catch (e) { console.error('DB Error:', e); }
+        })();
+
+        // 2. Click Handler
+        btnLocal.onclick = async () => {
+            try {
+                let handle = await getFileHandle();
+
+                // Case A: No handle yet -> Open Picker
+                if (!handle) {
+                    try {
+                        // Using modern File System Access API
+                        [handle] = await window.showOpenFilePicker({
+                            types: [{ description: 'Prompts File', accept: { 'text/plain': ['.txt', '.csv'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
+                        });
+                    } catch (err) { return; } // User cancelled
+
+                    await saveFileHandle(handle);
+                    btnLocal.innerText = `📂 ${handle.name} (Syn)`;
+                    btnLocal.style.background = '#673AB7';
+                    alert(`Đã liên kết file: ${handle.name}\n\nLần sau mở tool, nút này sẽ tự nhớ file. Bạn chỉ cần bấm vào nó để cập nhật nội dung mới nhất!`);
+                }
+
+                // Case B: Has handle -> Read File
+                // Verify Permission (Crucial step - required by user gesture)
+                if ((await handle.queryPermission({ mode: 'read' })) !== 'granted') {
+                    if ((await handle.requestPermission({ mode: 'read' })) !== 'granted') {
+                        return alert('Bạn cần cấp quyền đọc file để tool hoạt động!');
+                    }
+                }
+
+                const file = await handle.getFile();
+                log(`Đang đọc file gốc: ${file.name}...`);
+
+                const reader = new FileReader();
+                if (file.name.endsWith('.xlsx')) {
+                    reader.onload = (ev) => {
+                        try {
+                            const data = new Uint8Array(ev.target.result);
+                            const workbook = XLSX.read(data, { type: 'array' });
+                            const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+                            const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+                            const prompts = jsonData.map(r => r && r[0] ? r[0].toString().trim().replace(/^(Scene|Cảnh)\s*\d+\s*[:.-]\s*/i, '') : null).filter(c => c);
+                            document.getElementById('veo-prompts').value = prompts.join('\n');
+                            log(`✅ Đã Sync ${prompts.length} dòng từ Excel.`);
+                        } catch (e) { log('Lỗi Excel: ' + e.message); }
+                    };
+                    reader.readAsArrayBuffer(file);
+                } else {
+                    reader.onload = (ev) => {
+                        const lines = ev.target.result.split('\n').map(l => l.trim().replace(/^(Scene|Cảnh)\s*\d+\s*[:.-]\s*/i, '')).filter(l => l);
+                        document.getElementById('veo-prompts').value = lines.join('\n');
+                        log(`✅ Đã Sync ${lines.length} dòng Text.`);
+                    };
+                    reader.readAsText(file);
+                }
+
+            } catch (e) {
+                console.error(e);
+                if (confirm(`Không thể đọc file (Có thể đã bị xóa hoặc di chuyển).\nBạn có muốn HỦY LIÊN KẾT để chọn file mới không?`)) {
+                    // Delete from DB
+                    const db = await dbPromise;
+                    const tx = db.transaction('handles', 'readwrite');
+                    tx.objectStore('handles').delete('promptFile');
+                    btnLocal.innerText = '🔗 LINK FILE';
+                    btnLocal.style.background = '#E91E63';
+                }
+            }
         };
 
         // --- Event Listeners (UI) ---
@@ -197,12 +284,11 @@
         helpModal.style.cssText = 'display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:2147483648; justify-content:center; align-items:center; backdrop-filter:blur(2px);';
         helpModal.innerHTML = `
             <div style="background:#222; width:500px; padding:25px; border-radius:8px; border:1px solid #444; color:#fff; max-height:80vh; overflow-y:auto;">
-                <h2 style="color:#4facfe; margin-top:0;">Veo3 Auto v2.4</h2>
-                <p><strong>1. Nhập Kịch Bản:</strong></p>
+                <h2 style="color:#4facfe; margin-top:0;">Veo3 Auto v2.6</h2>
+                <p><strong>1. Liên Kết File ("Link File"):</strong></p>
                 <ul>
-                    <li>Excel (.xlsx): Tool lấy <strong>Cột A (Sheet 1)</strong>.</li>
-                    <li>Text (.txt): Dùng Notepad, mỗi dòng 1 prompt.</li>
-                    <li><strong>Smart Clean:</strong> Tự xóa "Scene 1:", "Cảnh 2:" thừa.</li>
+                    <li>Bấm nút <strong>🔗 LINK FILE</strong> -> Chọn file trên máy của bạn (1 lần duy nhất).</li>
+                    <li>Lần sau mở lại, nút này sẽ hiện tên file. Chỉ cần bấm vào để cập nhật nội dung mới.</li> <!-- Fixed instruction -->
                 </ul>
                 <p><strong>2. Treo Máy (Auto-Pilot):</strong></p>
                 <ul>
@@ -213,10 +299,6 @@
                 <ul>
                     <li>Di chuột vào video để thấy nút <strong style="color:#0f0">⬇️ DL</strong>.</li>
                     <li>Nút tím <strong>TẢI TOÀN BỘ</strong> sẽ cuộn và tải hết video trên trang.</li>
-                </ul>
-                <p><strong>4. Lưu Ý:</strong></p>
-                <ul>
-                    <li>Tool không tự đăng nhập. Nếu bị logout, hãy đăng nhập lại.</li>
                 </ul>
                 <div style="text-align:right; margin-top:20px;">
                     <button id="close-help-btn" style="padding:8px 20px; background:#444; color:white; border:none; border-radius:4px; cursor:pointer;">Đóng</button>
@@ -305,8 +387,6 @@
             };
             GM_setValue('veo_session', JSON.stringify(data));
         } else {
-            // Fallback for non-GM environments, e.g., localStorage
-            // Note: localStorage is less robust for cross-page persistence than GM_setValue
             const data = {
                 prompts: document.getElementById('veo-prompts').value,
                 delay: document.getElementById('veo-delay').value,
@@ -358,17 +438,29 @@
             'div[role="alert"]',
             '.Toast',
             'div:contains("Error")',
-            'div:contains("Limit")',
-            'span:contains("quota")',
+            'div:contains("Quota")',
             'div[aria-live="assertive"]'
+        ];
+
+        // Strict keywords that definitely mean an error
+        const errorKeywords = [
+            'Quota exceeded',
+            'Daily limit',
+            'Try again',
+            'Too many requests',
+            'Something went wrong',
+            'Unable to generate',
+            'Lỗi tạo video',
+            'Hết lượt',
+            'Đã đạt giới hạn',
+            'Vui lòng thử lại',
+            'run out of'
         ];
 
         for (let sel of errorSelectors) {
             try {
-                // jQuery-like :contains support if needed, or just standard check
                 let els = [];
                 if (sel.includes(':contains')) {
-                    // Manual text check
                     const text = sel.match(/:contains\("(.*)"\)/)[1];
                     els = Array.from(document.querySelectorAll('div, span')).filter(e => e.innerText.includes(text));
                 } else {
@@ -376,8 +468,12 @@
                 }
 
                 for (let el of els) {
-                    if (el.offsetHeight > 0 && (el.innerText.includes('Error') || el.innerText.includes('Lỗi') || el.innerText.includes('Limit') || el.innerText.includes('hết'))) {
-                        return true;
+                    if (el.offsetHeight > 0) {
+                        const txt = el.innerText;
+                        if (errorKeywords.some(k => txt.includes(k))) {
+                            log(`⚠️ PHÁT HIỆN LỖI: "${txt.substring(0, 30)}..."`);
+                            return true;
+                        }
                     }
                 }
             } catch (e) { }
@@ -404,10 +500,22 @@
     async function startAutomation(startIndex = 0) {
         if (!selectedInput || !selectedButton) return alert('Chưa chọn Input/Button! Hãy dùng nút "Chọn" màu xám.');
 
+        // Auto Load from Linked File if checked
+        if (document.getElementById('veo-auto-local').checked) {
+            // Try to click the sync button automatically
+            const btn = document.getElementById('btn-load-local');
+            if (btn.innerText.includes('Syn') || btn.innerText.includes('Link')) {
+                log('🔄 Auto-Sync từ file linked...');
+                // Note: This might trigger permission prompt which pauses execution until handled
+                await btn.click();
+                await sleep(1000); // Wait for read
+            }
+        }
+
         const prompts = document.getElementById('veo-prompts').value.split('\n').filter(l => l.trim());
         const delay = parseInt(document.getElementById('veo-delay').value) * 1000;
 
-        if (!prompts.length) return alert('Danh sách prompt trống!');
+        if (!prompts.length) return alert('Danh sách prompt trống! Hãy nạp file Kịch bản.');
 
         isRunning = true;
 
@@ -592,5 +700,42 @@
             }
         });
     }, 2000);
+
+    // --- IndexedDB for File Handles ---
+    // Helper declarations for usage inside createUI (hoisted or closure scope is fine, but they are defined outside createUI in this structure)
+    // Actually, createUI calls them, so they must be accessible.
+    // We defined them at the end of the script in previous attempt, but for overwrite, let's put them here.
+
+    // We can define the DB promise globally in the closure.
+    const dbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open('VeoDB', 1);
+        req.onupgradeneeded = (e) => {
+            if (!e.target.result.objectStoreNames.contains('handles')) {
+                e.target.result.createObjectStore('handles');
+            }
+        };
+        req.onsuccess = (e) => resolve(e.target.result);
+        req.onerror = (e) => reject(e);
+    });
+
+    async function saveFileHandle(handle) {
+        const db = await dbPromise;
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('handles', 'readwrite');
+            const req = tx.objectStore('handles').put(handle, 'promptFile');
+            req.onsuccess = () => resolve();
+            req.onerror = (e) => reject(e);
+        });
+    }
+
+    async function getFileHandle() {
+        const db = await dbPromise;
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('handles', 'readonly');
+            const req = tx.objectStore('handles').get('promptFile');
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = (e) => reject(e);
+        });
+    }
 
 })();
